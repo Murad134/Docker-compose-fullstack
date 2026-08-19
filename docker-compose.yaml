@@ -9,6 +9,12 @@ services:
     volumes:
       - ./docker_node_app:/app
       - /app/node_modules
+    networks:
+      - code-abc-network
+    depends_on:
+      - DB
+      - frontend
+    
   frontend:
     build: ./docker_react
     container_name: frontend
@@ -17,3 +23,17 @@ services:
     volumes:
       - ./docker_react:/app
       - /app/node_modules
+    networks:
+      - code-abc-network
+    
+  DB:
+    build: ./docker_mongodb
+    container_name: mongodb
+    ports:
+      - "27017:27017"
+    volumes:
+      - ./data:/data/db
+      - /app/node_modules
+
+networks:
+  code-abc-network:

@@ -14,6 +14,7 @@
 9. [Command Cheat Sheet](#-command-cheat-sheet)
 10. [Troubleshooting](#-troubleshooting)
 11. [Glossary](#-glossary)
+12. [Networking এবং depends_on](#-networking-এবং-dependson)
 
 ---
 
@@ -495,3 +496,307 @@ docker compose restart backend
 | **Internal Network** | Compose নিজে থেকে একটা network বানায়, যেখানে সব service একে অপরকে নামে চিনতে পারে |
 | **`depends_on`** | একটা service অন্যটার আগে/পরে চালু হওয়ার ক্রম ঠিক করে (startup order, readiness নয়) |
 | **API Gateway** | Microservices-এ সব incoming request প্রথমে যেখানে আসে, তারপর সঠিক service-এ route হয় |
+
+---
+
+## 🌐 Networking এবং `depends_on`
+
+### একই network-এ service যুক্ত করা
+
+এই `docker-compose.yaml`-এ backend এবং frontend-কে `code-abc-network` নামে একটি custom network-এ যুক্ত করা হয়েছে:
+
+```yaml
+services:
+  backend:
+    networks:
+      - code-abc-network
+    depends_on:
+      - DB
+      - frontend
+
+  frontend:
+    networks:
+      - code-abc-network
+
+  DB:
+    # বর্তমান file-এ DB service-এ networks entry নেই
+
+networks:
+  code-abc-network:
+```
+
+এর ফলে backend এবং frontend একই Docker network-এর মাধ্যমে communicate করতে পারে। তবে বর্তমান `docker-compose.yaml`-এ `DB` service-এর নিচে `networks:` entry নেই। Backend-এর সঙ্গে DB communication প্রয়োজন হলে `DB` service-কেও একই network-এ যুক্ত করতে হবে।
+
+```yaml
+  DB:
+    build: ./docker_mongodb
+    networks:
+      - code-abc-network
+```
+
+> 💡 Container-এর ভিতর থেকে অন্য service access করার সময় `localhost` ব্যবহার করা যাবে না। `localhost` সেই container-কেই বোঝায়। অন্য service-এর নাম ব্যবহার করতে হবে, যেমন database-এর জন্য `DB`।
+
+### Network দেখা
+
+```bash
+docker network ls
+```
+
+এই command-এ Docker-এর সব network-এর তালিকা দেখা যায়। Compose চালানোর পর `code-abc-network` অথবা Compose project name-এর prefix-সহ network-টি list-এ দেখা যেতে পারে।
+
+### Manual network তৈরি করা
+
+সাধারণ Docker container-এর জন্য চাইলে আলাদা network তৈরি করা যায়:
+
+```bash
+docker network create my-network
+```
+
+তৈরি করা network-এর তালিকা দেখতে:
+
+```bash
+docker network ls
+```
+
+তবে এই Compose file-এ network-এর নাম `code-abc-network`। তাই `my-network` তৈরি করলেই Compose service-গুলো automatically `my-network`-এ যুক্ত হবে না। Compose file-এ যে network name দেওয়া আছে, service-গুলো সেই network-এই যুক্ত হবে।
+
+### Network remove করা
+
+```bash
+docker network rm my-network
+```
+
+এই command দিয়ে `my-network` remove করা যায়, যদি network-টি কোনো running container ব্যবহার না করে। Compose-এর network remove করতে সাধারণত ব্যবহার করা হয়:
+
+```bash
+docker compose down
+```
+
+`docker compose down` Compose-এর তৈরি করা container এবং network বন্ধ/remove করে। এরপর আবার `docker compose up` চালালে Compose প্রয়োজন অনুযায়ী network আবার তৈরি করবে।
+
+> ⚠️ `my-network` এবং `code-abc-network` একই network নয়। Manual network ব্যবহার করতে চাইলে Compose file-এ সেটি আলাদা করে configure করতে হবে।
+
+### `depends_on` কীভাবে কাজ করে
+
+এই project-এ backend service-এর মধ্যে আছে:
+
+```yaml
+depends_on:
+  - DB
+  - frontend
+```
+
+এর মানে হলো backend start করার আগে Docker Compose প্রথমে `DB` এবং `frontend` service start করার চেষ্টা করবে। এটি service startup order ঠিক করে।
+
+`depends_on` যা করে:
+
+- কোন service আগে start করার চেষ্টা হবে তা নির্ধারণ করে।
+- Backend-এর dependency পরিষ্কারভাবে document করে।
+- Compose startup sequence বুঝতে সাহায্য করে।
+
+`depends_on` যা নিশ্চিত করে না:
+
+- Database connection গ্রহণ করার জন্য পুরোপুরি ready হয়েছে কিনা।
+- Frontend বা database application-level health check pass করেছে কিনা।
+- Service-এর ভিতরের application error ঠিক হয়েছে কিনা।
+
+তাই database ready হওয়ার আগেই backend connection attempt করলে backend code-এ retry logic অথবা Compose `healthcheck` ব্যবহার করা ভালো।
+
+### এই project-এর বর্তমান networking flow
+
+```text
+Frontend ───────┐
+                └── code-abc-network ─── Backend
+DB / mongodb ─── আলাদা service
+```
+
+বর্তমান file অনুযায়ী backend এবং frontend `code-abc-network`-এ আছে; DB-কে একই network-এ যুক্ত করলে তিনটি service-এর মধ্যে internal communication হবে। Host machine থেকে access করার জন্য ports ব্যবহার হবে, আর container-to-container communication-এর জন্য network ও service name ব্যবহার হবে।
+
+---
+
+## 📦 Docker Hub-এ Image Push করা
+
+### কেন push করা লাগে
+
+Local machine-এ `docker build` করলে image তোমার **নিজের কম্পিউটারেই** থাকে — বাইরের কেউ সেটা access করতে পারে না। অন্য কাউকে সেই image দিতে হলে হয়:
+
+- পুরো source code + Dockerfile পাঠাতে হবে, তারপর তাদের আবার build করতে হবে (সময়সাপেক্ষ)।
+- অথবা image-টা এমন একটি centralized জায়গায় রাখতে হবে, যেখান থেকে সরাসরি download করা যায়।
+
+**Docker Hub** হলো এই centralized জায়গা (cloud storage/registry) — GitHub-এ code push করার মতোই, কিন্তু এখানে code-এর বদলে **ready-to-run image** push করা হয়।
+
+```text
+Local Image → docker push → Docker Hub (cloud) → docker pull → যে কেউ, যেকোনো জায়গা থেকে
+```
+
+### ⏰ কখন push করা লাগে
+
+| পরিস্থিতি | Push লাগবে কি না |
+| --- | --- |
+| শুধু নিজের laptop-এ practice করছো | ❌ না — local build-ই যথেষ্ট |
+| Server-এ (AWS, DigitalOcean, VPS) deploy করবে | ✅ হ্যাঁ — server সরাসরি pull করে চালাবে |
+| Team-এর সাথে ready image share করবে | ✅ হ্যাঁ — ওদের নিজে build করতে হবে না |
+| CI/CD pipeline সেট করছো | ✅ হ্যাঁ — pipeline build করে push করে, production pull করে |
+| Portfolio-তে দেখাতে চাও | ✅ হ্যাঁ — recruiter সরাসরি `docker pull` করে দেখতে পারবে |
+| শুধু GitHub-এ code push করলেই কাজ চলবে | ❌ না — কেউ clone করে নিজে build করতে পারবে |
+
+### 💎 Push করলে কী কী benefit পাওয়া যায়
+
+- **Portability** — যেকোনো OS/server-এ একই রকম কাজ করবে, আলাদা করে build করা লাগবে না।
+- **Speed** — Production-এ code থেকে build করার চেয়ে ready image pull করা অনেক দ্রুত।
+- **Version Control** — `v1`, `v2`, `latest` tag দিয়ে version history রাখা যায়, দরকার হলে rollback করা যায়।
+- **Team Collaboration** — সবাই একই image ব্যবহার করে, "আমার মেশিনে তো ঠিক ছিল" সমস্যা কমে।
+- **CI/CD Integration** — automated deploy pipeline-এর core অংশ।
+- **Public Sharing** — নিজের project পৃথিবীর যে কেউ এক command-এ চালাতে পারবে।
+
+Local-এ build করা image অন্য কোথাও (server, team member, বা যেকোনো machine) ব্যবহার করতে চাইলে সেটা Docker Hub-এ upload করে রাখা যায়। তারপর যে কেউ শুধু `docker pull` করে সেই image ব্যবহার করতে পারবে — আবার নতুন করে build করার দরকার হয় না।
+
+```text
+Local Image → docker login → docker tag → docker push → Docker Hub → যেকোনো জায়গা থেকে docker pull
+```
+
+### Prerequisites
+
+- [Docker Hub](https://hub.docker.com/)-এ একটি free account তৈরি করে নাও। Username মনে রাখো, পরে লাগবে।
+
+---
+
+### ধাপ ১ — Docker Hub-এ Login করা
+
+```bash
+docker login
+```
+
+**কী হবে:** Terminal-এ Docker Hub-এর **username** এবং **password** (বা access token) চাইবে। সঠিক দিলে `Login Succeeded` message দেখাবে।
+
+**কেন লাগে:** Docker Hub-এ push করার permission verify করার জন্য — নাহলে যে কেউ যেকোনো account-এ ইচ্ছামতো image push করতে পারত।
+
+```text
+Username: your_dockerhub_username
+Password: ********
+Login Succeeded
+```
+
+> 💡 Password-এর বদলে [Access Token](https://hub.docker.com/settings/security) ব্যবহার করা বেশি নিরাপদ, বিশেষত 2FA enabled থাকলে।
+
+---
+
+### ধাপ ২ — Image-কে সঠিকভাবে Tag করা
+
+```bash
+docker tag local-image-name username/repository-name
+```
+
+উদাহরণ:
+
+```bash
+docker tag node_app murad134/node_app
+```
+
+**কেন লাগে:** Docker Hub-এ push করতে হলে image-এর নাম অবশ্যই `username/repository-name` format-এ হতে হবে — যাতে Docker Hub বুঝতে পারে এটা কার account-এর কোন repository-তে যাবে। শুধু `node_app` নামে push করতে গেলে error দেবে, কারণ Docker Hub জানে না এটা কার image।
+
+Version/tag দিতে চাইলে:
+
+```bash
+docker tag node_app murad134/node_app:v1
+```
+
+Tag না দিলে Docker automatically `:latest` ধরে নেয়।
+
+✅ **Verify করো:**
+
+```bash
+docker images
+```
+
+List-এ এখন `murad134/node_app` নামে (আগেরটার পাশাপাশি) নতুন একটি entry দেখা উচিত — এটা একই image-এর শুধু নতুন একটি নাম/tag, extra space নেয় না।
+
+---
+
+### ধাপ ৩ — Docker Hub-এ Push করা
+
+```bash
+docker push username/repository-name
+```
+
+উদাহরণ:
+
+```bash
+docker push murad134/node_app
+```
+
+Specific tag/version push করতে:
+
+```bash
+docker push murad134/node_app:v1
+```
+
+**Terminal-এ যা দেখবে:**
+
+```text
+The push refers to repository [docker.io/murad134/node_app]
+5f70bf18a086: Pushed
+a3ed95caeb02: Pushed
+latest: digest: sha256:xxxx size: 1234
+```
+
+✅ **Verify করো:** [hub.docker.com](https://hub.docker.com/)-এ নিজের account-এ গিয়ে দেখো `node_app` নামে একটি নতুন public/private repository তৈরি হয়েছে কিনা।
+
+---
+
+### Push করা Image পরে কীভাবে ব্যবহার করবে
+
+যেকোনো machine থেকে (server, বন্ধুর PC, ইত্যাদি):
+
+```bash
+docker pull murad134/node_app
+docker run -p 3001:3001 murad134/node_app
+```
+
+Build করার দরকার নেই — সরাসরি ready image download হয়ে চলে যাবে।
+
+---
+
+### ⭐ Command Cheat Sheet
+
+```bash
+# Docker Hub-এ login করা
+docker login
+
+# Local image-কে Docker Hub format-এ tag করা
+docker tag local_image_name username/repo_name
+docker tag local_image_name username/repo_name:v1
+
+# Push করা
+docker push username/repo_name
+docker push username/repo_name:v1
+
+# Logout করা
+docker logout
+
+# পরে যেকোনো জায়গা থেকে pull করা
+docker pull username/repo_name
+```
+
+---
+
+### 🛠 Troubleshooting
+
+| সমস্যা | কারণ | সমাধান |
+| --- | --- | --- |
+| `denied: requested access to the resource is denied` | Image-এর নামের আগে সঠিক username নেই, অথবা login হয়নি | `docker login` করেছো কিনা চেক করো এবং `docker tag` দিয়ে সঠিক username/repo-name দাও |
+| `unauthorized: authentication required` | Login session expire হয়ে গেছে | আবার `docker login` করো |
+| Push অনেক ধীর/আটকে যাচ্ছে | Image size বড়, অথবা internet slow | Multi-stage build দিয়ে image size ছোট করো (advanced topic) |
+| Repository private/public নিয়ে confusion | Docker Hub free account-এ default public repo তৈরি হয় | Docker Hub website-এ গিয়ে repository settings থেকে private/public control করো |
+
+---
+
+### 📖 এই অংশের নতুন শব্দ
+
+| Term | সহজ ব্যাখ্যা |
+| --- | --- |
+| **Docker Hub** | Docker image রাখার জন্য GitHub-এর মতো একটি online registry/storage |
+| **Tag** | Image-এর নাম/version — যেমন `username/repo:v1` |
+| **Push** | Local image Docker Hub-এ upload করা |
+| **Pull** | Docker Hub থেকে image download করা |
+| **Repository** | Docker Hub-এ একটি image-এর সব version/tag রাখার জায়গা (GitHub repo-র মতোই ধারণা) |
